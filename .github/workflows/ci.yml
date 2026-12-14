@@ -75,4 +75,6 @@ jobs:
         env:
           AIRFLOW_HOME: ${{ runner.temp }}/airflow
           AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-        run: .venv-airflow/bin/python -m pytest -m airflow tests/test_dags.py
+        run: |
+          .venv-airflow/bin/airflow db migrate > /dev/null
+          .venv-airflow/bin/python -m pytest -m airflow tests/test_dags.py

@@ -42,7 +42,8 @@ smoke: ## End-to-end run on fixtures with a local Iceberg catalog
 
 test-dags: ## DAG integrity tests, inside the Airflow image
 	$(COMPOSE) run --rm --no-deps -v $(CURDIR)/tests:/opt/pulse/tests -v $(CURDIR)/dags:/opt/pulse/dags \
-		airflow-scheduler bash -c "pip install -q pytest==9.2.0 && python -m pytest -p no:cacheprovider -m airflow tests/test_dags.py"
+		-e AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=sqlite:////tmp/airflow-test.db airflow-scheduler \
+		bash -c "pip install -q pytest==9.2.0 && airflow db migrate >/dev/null && python -m pytest -p no:cacheprovider -m airflow tests/test_dags.py"
 
 test-all: test smoke ## Unit + smoke tests
 
