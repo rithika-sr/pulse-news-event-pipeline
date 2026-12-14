@@ -1,0 +1,225 @@
+# Local stack. Memory budget is sized for a 16 GB laptop with ~10 GB given to Docker.
+name: pulse
+
+x-pulse-env: &pulse-env
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-pulse}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-pulse-secret-key}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  LAKE_BUCKET: ${LAKE_BUCKET:-pulse-lake}
+  CATALOG_TYPE: jdbc
+  CATALOG_HOST: postgres
+  CATALOG_DB: iceberg_catalog
+  CATALOG_USER: ${CATALOG_USER:-pulse}
+  CATALOG_PASSWORD: ${CATALOG_PASSWORD:-pulse}
+  KAFKA_BOOTSTRAP: kafka:9092
+  KAFKA_TOPIC: ${KAFKA_TOPIC:-user_events}
+  TRINO_HOST: trino
+  TRINO_PORT: "8080"
+  ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+  CHECKPOINT_DIR: /opt/pulse/checkpoints/ods_user_events
+  SPARK_DRIVER_MEMORY: 1g
+  PYTHONPATH: /opt/pulse/src
+
+x-airflow: &airflow
+  image: pulse-runtime:latest
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  environment:
+    <<: *pulse-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__PARALLELISM: "3"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-dev-only-jwt-secret}
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src:/opt/pulse/src
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 20
+    mem_limit: 512m
+
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-pulse}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-pulse-secret-key}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      retries: 20
+    mem_limit: 512m
+
+  minio-init:
+    image: pgsty/mc:RELEASE.2026-12-07T07-00-00Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "mc alias set local http://minio:9000 $${S3_ACCESS_KEY:-pulse} $${S3_SECRET_KEY:-pulse-secret-key}
+      && mc mb --ignore-existing local/$${LAKE_BUCKET:-pulse-lake}"
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-pulse}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-pulse-secret-key}
+      LAKE_BUCKET: ${LAKE_BUCKET:-pulse-lake}
+
+  kafka:
+    image: apache/kafka:4.4.0
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      retries: 20
+    mem_limit: 1g
+
+  kafka-init:
+    image: apache/kafka:4.4.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: >
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
+      --topic ${KAFKA_TOPIC:-user_events} --partitions 6 --replication-factor 1
+      --config retention.ms=604800000
+
+  trino:
+    image: trinodb/trino:484
+    ports:
+      - "8080:8080"
+    environment:
+      <<: *pulse-env
+    volumes:
+      - ./docker/trino/etc/catalog:/etc/trino/catalog:ro
+      - ./docker/trino/etc/jvm.config:/etc/trino/jvm.config:ro
+      - ./docker/trino/etc/config.properties:/etc/trino/config.properties:ro
+      - ./docker/trino/etc/node.properties:/etc/trino/node.properties:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "trino --execute 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
+      retries: 30
+    mem_limit: 2g
+
+  airflow-init:
+    <<: *airflow
+    command: bash -c "airflow db migrate"
+
+  airflow-apiserver:
+    <<: *airflow
+    command: api-server
+    ports:
+      - "8088:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/v2/version"]
+      interval: 15s
+      retries: 20
+    mem_limit: 1g
+
+  airflow-scheduler:
+    <<: *airflow
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./src:/opt/pulse/src
+      - spark-checkpoints:/opt/pulse/checkpoints
+    # LocalExecutor runs the PySpark tasks inside this container.
+    mem_limit: 3g
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: dag-processor
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 768m
+
+  ods-stream:
+    image: pulse-runtime:latest
+    environment:
+      <<: *pulse-env
+      SPARK_DRIVER_MEMORY: 1536m
+    command: python -m pulse.streaming.ods_stream
+    volumes:
+      - ./src:/opt/pulse/src
+      - spark-checkpoints:/opt/pulse/checkpoints
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles: [stream]
+    mem_limit: 2g
+
+  generator:
+    image: pulse-runtime:latest
+    environment:
+      <<: *pulse-env
+    entrypoint: ["python", "-m", "pulse.generator"]
+    volumes:
+      - ./src:/opt/pulse/src
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    profiles: [tools]
+
+volumes:
+  postgres-data:
+  minio-data:
+  kafka-data:
+  spark-checkpoints:
