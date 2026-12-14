@@ -13,6 +13,8 @@ ARG POSTGRES_JDBC_VERSION=42.7.8
 
 USER root
 COPY --from=jre /opt/java/openjdk /opt/java/openjdk
+# Streaming checkpoints live on a named volume; it inherits this ownership when created.
+RUN mkdir -p /opt/pulse/checkpoints && chown -R airflow:root /opt/pulse
 ENV JAVA_HOME=/opt/java/openjdk \
     PATH=/opt/java/openjdk/bin:$PATH
 
