@@ -48,7 +48,11 @@ test-all: test smoke ## Unit + smoke tests
 
 ## ---------------------------------------------------------------- local stack
 up: ## Build the image and start Kafka, MinIO, Postgres, Trino and Airflow
-	$(COMPOSE) up -d --build --wait
+	$(COMPOSE) up -d --build
+	@# `up --wait` fails when one-shot init containers exit, so wait on health explicitly.
+	@echo "waiting for trino and airflow to report healthy..."
+	@until [ "$$($(COMPOSE) ps --format '{{.Health}}' trino airflow-apiserver | grep -c '^healthy')" = 2 ]; do sleep 5; done
+	@echo "stack is up: Airflow http://localhost:8088, MinIO console http://localhost:9001"
 
 data: ## Create tables, seed dimensions, replay REPLAY_DAYS days of events into Kafka
 	$(RUN_PY) pulse.jobs.seed_dims
