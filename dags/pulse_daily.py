@@ -41,7 +41,8 @@ with DAG(
         bash_command=f"python -m pulse.jobs.build_dwd --start {DAY} --end {NEXT_DAY}",
     )
 
-    @task
+    # Quality gates never retry: a data problem does not fix itself on a second look.
+    @task(retries=0)
     def dq_dwd(day: str) -> str:
         """Gate: DWD quality suite for the day."""
         from datetime import date, timedelta
@@ -56,7 +57,7 @@ with DAG(
         bash_command=f"python -m pulse.jobs.build_dws --start {DAY} --end {NEXT_DAY}",
     )
 
-    @task
+    @task(retries=0)
     def dq_dws(day: str) -> str:
         """Gate: DWS quality suite (includes reconciliation against DWD)."""
         from datetime import date, timedelta

@@ -41,3 +41,10 @@ def test_every_task_alerts_on_failure(dagbag):
     for dag in dagbag.dags.values():
         for t in dag.tasks:
             assert t.on_failure_callback, f"{dag.dag_id}.{t.task_id} has no failure callback"
+
+
+def test_quality_gates_do_not_retry(dagbag):
+    for dag in dagbag.dags.values():
+        for t in dag.tasks:
+            if t.task_id.startswith("dq_"):
+                assert t.retries == 0, f"{dag.dag_id}.{t.task_id} retries a data failure"

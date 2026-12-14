@@ -38,7 +38,8 @@ with DAG(
     doc_md=__doc__,
 ) as dag:
 
-    @task
+    # Quality gates never retry: a data problem does not fix itself on a second look.
+    @task(retries=0)
     def dq(layer: str, start: str, end: str) -> str:
         """Gate: quality suite for every day in the range."""
         from datetime import date
