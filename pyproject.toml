@@ -43,7 +43,8 @@ target-version = ["py311"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+# Smoke and DAG tests need their own process / extra deps; run them with -m explicitly.
+addopts = ["-ra", "-m", "not smoke and not airflow"]
 markers = [
     "spark: needs a local Spark session (Java 17)",
     "smoke: end-to-end run on fixtures with a local Iceberg catalog (downloads the Iceberg runtime jar)",

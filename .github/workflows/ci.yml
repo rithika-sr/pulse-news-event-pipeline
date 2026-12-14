@@ -35,3 +35,44 @@ jobs:
       - run: uv sync --frozen
       - name: Unit tests
         run: uv run pytest -m "not smoke and not airflow"
+
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+      - run: uv sync --frozen
+      - name: Cache Ivy (Iceberg runtime jar)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ivy2
+          key: ivy-iceberg-1.10.1
+      - name: End-to-end smoke test on fixtures
+        run: uv run pytest -m smoke
+
+  dags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+      - name: Install Airflow with official constraints
+        run: |
+          uv venv .venv-airflow
+          uv pip install --python .venv-airflow \
+            "apache-airflow==3.4.1" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.11.txt"
+          uv pip install --python .venv-airflow --no-deps -e .
+          uv pip install --python .venv-airflow pytest==9.2.0 faker==40.69.0 pyspark==3.5.9 trino==0.341.0
+      - name: DAG integrity tests
+        env:
+          AIRFLOW_HOME: ${{ runner.temp }}/airflow
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+        run: .venv-airflow/bin/python -m pytest -m airflow tests/test_dags.py
