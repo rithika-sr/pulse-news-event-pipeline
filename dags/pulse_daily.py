@@ -14,8 +14,10 @@ from airflow.sdk import DAG, task
 
 from pulse.alerting import airflow_failure_callback
 
-DAY = "{{ macros.ds_add(ds, -1) }}"
-NEXT_DAY = "{{ ds }}"
+# Airflow 3 manual runs have no logical date (so no `ds`); run_after is always set and
+# equals the scheduled time for cron runs.
+NEXT_DAY = "{{ dag_run.run_after.strftime('%Y-%m-%d') }}"
+DAY = "{{ macros.ds_add(dag_run.run_after.strftime('%Y-%m-%d'), -1) }}"
 
 default_args = {
     "owner": "data-platform",

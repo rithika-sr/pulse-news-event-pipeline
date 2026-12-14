@@ -13,6 +13,9 @@ from airflow.sdk import DAG, task
 
 from pulse.alerting import airflow_failure_callback
 
+# run_after rather than ds: manual runs in Airflow 3 have no logical date.
+TODAY = "{{ dag_run.run_after.strftime('%Y-%m-%d') }}"
+
 default_args = {
     "owner": "data-platform",
     "retries": 0,
@@ -42,6 +45,6 @@ with DAG(
     # Independent of the freshness result: stale data is still worth processing.
     BashOperator(
         task_id="build_dwd_today",
-        bash_command="python -m pulse.jobs.build_dwd --start {{ ds }}",
+        bash_command=f"python -m pulse.jobs.build_dwd --start {TODAY}",
     )
     check_freshness()
